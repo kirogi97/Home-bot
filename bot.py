@@ -47,8 +47,8 @@ def is_authorized(user_id: int) -> bool:
     return user_id == ALLOWED_USER_ID
 
 
-async def auth_required(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Decorator function to check authorization."""
+async def check_auth(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Check if user is authorized."""
     if not is_authorized(update.effective_user.id):
         logger.warning(f"Unauthorized access attempt from user {update.effective_user.id}")
         return False
@@ -57,7 +57,7 @@ async def auth_required(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /start command."""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     welcome_message = """
@@ -89,14 +89,14 @@ Available commands:
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /help command."""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     await start(update, context)
 
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /status command."""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     # Check Ollama availability
@@ -124,10 +124,10 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ========== REMINDER & SCHEDULING FUNCTIONS ==========
 
-def send_reminder(context: ContextTypes.DEFAULT_TYPE):
+async def send_reminder(context: ContextTypes.DEFAULT_TYPE):
     """Send reminder message."""
     job = context.job
-    context.bot.send_message(
+    await context.bot.send_message(
         chat_id=job.chat_id,
         text=f"⏰ Reminder: {job.data['message']}"
     )
@@ -135,7 +135,7 @@ def send_reminder(context: ContextTypes.DEFAULT_TYPE):
 
 async def remind_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Set a reminder. Usage: /remind <minutes> <message>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     try:
@@ -165,7 +165,7 @@ async def remind_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Schedule a recurring task. Usage: /schedule <cron_expression> <message>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     try:
@@ -189,15 +189,23 @@ async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         
         job_id = f"cron_{update.effective_chat.id}_{datetime.now().timestamp()}"
+        chat_id = update.effective_chat.id
+        bot = context.bot
         
-        def cron_job():
-            context.bot.send_message(
-                chat_id=update.effective_chat.id,
-                text=f"⏰ Scheduled: {message}"
-            )
+        # Create a synchronous wrapper for APScheduler
+        def cron_job_wrapper():
+            import asyncio
+            try:
+                # Run async send_message in sync context
+                asyncio.run(bot.send_message(
+                    chat_id=chat_id,
+                    text=f"⏰ Scheduled: {message}"
+                ))
+            except Exception as e:
+                logger.error(f"Error in cron job {job_id}: {e}")
         
         scheduler.add_job(
-            cron_job,
+            cron_job_wrapper,
             CronTrigger.from_crontab(cron_expr),
             id=job_id,
             name=message
@@ -214,7 +222,7 @@ async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def list_jobs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """List all scheduled jobs."""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     jobs = scheduler.get_jobs()
@@ -234,7 +242,7 @@ async def list_jobs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cancel_job_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Cancel a scheduled job. Usage: /cancel_job <job_id>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     if len(context.args) != 1:
@@ -259,7 +267,7 @@ def sanitize_filename(filename: str) -> str:
 
 async def list_files_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """List all files in the files directory."""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     files = list(FILES_DIR.glob("*"))
@@ -280,7 +288,7 @@ async def list_files_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def read_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Read file content. Usage: /read_file <filename>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     if len(context.args) != 1:
@@ -295,9 +303,10 @@ async def read_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     try:
+        file_size = file_path.stat().st_size
         with open(file_path, "r", encoding="utf-8") as f:
             content = f.read(4096)  # Limit to first 4KB
-            if len(content) >= 4096:
+            if file_size > 4096:
                 content += "\n... (truncated)"
         
         await update.message.reply_text(f"📄 *{filename}*\n\n```\n{content}\n```", parse_mode="Markdown")
@@ -307,7 +316,7 @@ async def read_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle file uploads."""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     document = update.message.document
@@ -334,7 +343,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def delete_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Delete a file. Usage: /delete_file <filename>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     if len(context.args) != 1:
@@ -359,7 +368,7 @@ async def delete_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def ask_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Ask the LLM a question. Usage: /ask <question>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     if len(context.args) < 1:
@@ -400,7 +409,7 @@ async def ask_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def chat_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Chat with the LLM. Usage: /chat <message>"""
-    if not await auth_required(update, context):
+    if not await check_auth(update, context):
         return
     
     if len(context.args) < 1:
